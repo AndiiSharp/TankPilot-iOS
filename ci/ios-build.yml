@@ -1,0 +1,32 @@
+name: iOS Build & Simulator Screenshots (TankPilot)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build-simulator:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install, Test & Build Web Bundle
+        run: |
+          npm ci
+          npm test
+          npm run build
+      - name: Build iOS Simulator App
+        run: |
+          chmod +x ci/sim.sh
+          ./ci/sim.sh
+      - name: Upload Simulator Build & Logs
+        uses: actions/upload-artifact@v4
+        with:
+          name: TankPilot-iOS-Simulator
+          path: |
+            ci/out/**
+          if-no-files-found: warn

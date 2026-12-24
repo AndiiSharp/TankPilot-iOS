@@ -1,0 +1,21 @@
+{
+  "appId": "de.tankpilot.ios",
+  "appName": "TankPilot",
+  "webDir": "www",
+  "backgroundColor": "#0B192C",
+  "ios": {
+    "contentInset": "never",
+    "backgroundColor": "#0B192C",
+    "scrollEnabled": false,
+    "webContentsDebuggingEnabled": false
+  },
+  "plugins": {
+    "SplashScreen": {
+      "launchAutoHide": true,
+      "launchShowDuration": 400,
+      "launchFadeOutDuration": 250,
+      "backgroundColor": "#0B192C",
+      "showSpinner": false
+    }
+  }
+}
