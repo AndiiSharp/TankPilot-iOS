@@ -1,3 +1,0 @@
-NSCameraUsageDescription = "TankPilot uses the camera to scan fuel and service receipts locally via OCR.";
-NSPhotoLibraryUsageDescription = "TankPilot imports selected receipt photos locally on your device.";
-NSFaceIDUsageDescription = "Use Face ID to unlock TankPilot.";

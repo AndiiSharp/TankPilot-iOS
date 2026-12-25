@@ -1,3 +1,3 @@
-NSCameraUsageDescription = "TankPilot nutzt die Kamera, um Tankquittungen und Werkstattbelege lokal per OCR auszulesen. Alle Daten bleiben auf deinem Gerät.";
-NSPhotoLibraryUsageDescription = "TankPilot importiert ausgewählte Belegfotos lokal auf deinem Gerät.";
-NSFaceIDUsageDescription = "Mit Face ID entsperrst du dein Fahrten- und Tankbuch.";
+NSCameraUsageDescription = "TankPilot nutzt die Kamera, um Tankbelege zu lesen und Fotos von Rechnungen aufzunehmen. Die Bilder bleiben auf deinem Gerät.";
+NSPhotoLibraryUsageDescription = "TankPilot übernimmt von dir ausgewählte Fotos von Belegen. Die Bilder bleiben auf deinem Gerät.";
+NSFaceIDUsageDescription = "Mit Face ID entsperrst du TankPilot.";

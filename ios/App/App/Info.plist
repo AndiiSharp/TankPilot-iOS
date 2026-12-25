@@ -7,15 +7,15 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>de</string>
 	<key>CFBundleLocalizations</key>
-	<array><string>de</string><string>en</string></array>
+	<array><string>de</string></array>
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
 	<key>NSCameraUsageDescription</key>
-	<string>TankPilot nutzt die Kamera, um Tank- und Werkstattbelege zu scannen. Die Bilder bleiben auf deinem Gerät.</string>
+	<string>TankPilot nutzt die Kamera, um Tankbelege zu lesen und Fotos von Rechnungen aufzunehmen. Die Bilder bleiben auf deinem Gerät.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>TankPilot liest von dir ausgewählte Fotos von Tank- und Werkstattbelegen ein. Die Bilder bleiben auf deinem Gerät.</string>
+	<string>TankPilot übernimmt von dir ausgewählte Fotos von Belegen. Die Bilder bleiben auf deinem Gerät.</string>
 	<key>NSFaceIDUsageDescription</key>
-	<string>Mit Face ID entsperrst du deine Verträge.</string>
+	<string>Mit Face ID entsperrst du TankPilot.</string>
 	<key>CFBundleDisplayName</key>
         <string>TankPilot</string>
 	<key>CFBundleExecutable</key>

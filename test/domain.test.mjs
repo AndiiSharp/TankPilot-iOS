@@ -1,232 +1,68 @@
-import { describe, it } from "node:test";
+import test from "node:test";
 import assert from "node:assert/strict";
-import {
-  computeSegments,
-  computeVehicleStats,
-  evaluateRadar,
-  simulateTrip,
-  compareEvVsIce,
-  simulateEcoSavings,
-  simulateCommute,
-  parseReceiptText,
-  buildFuelCsv,
-  buildPlainTextSummary,
-  exportPlainJson,
-  importPlainJson,
-  encryptBackup,
-  decryptBackup,
-  isEncryptedBackup,
-  ALERT_SEVERITY,
-} from "../src-web/domain.js";
+import * as M from "../src-web/car.js";
+import { CATEGORIES, CHECKLISTS, DRIVETRAINS, GRADES, GRADES_FOR, ICONS } from "../src-web/data.js";
+import { defaultSettings, emptyState, exampleState } from "../src-web/store.js";
 
-const testVehicle = (overrides = {}) => ({
-  id: 1,
-  name: "Golf 8",
-  brand: "VW",
-  model: "Golf",
-  licensePlate: "B-TP 100",
-  drivetrain: "PETROL",
-  tankCapacity: 50,
-  targetConsumption: 6.0,
-  currentOdometerKm: 10000,
-  currentTireSet: "SUMMER",
-  huDueDateIso: null,
-  ...overrides,
+const eq = assert.deepEqual, d = M.fromIso, NOW = d("2026-10-14"), near = (a, b, e = 0.01) => assert.ok(Math.abs(a - b) < e, a + " statt " + b);
+const state = (o = {}) => { const s = emptyState(); s.settings.vehicleId = M.make(s, "vehicles", { name: "Test", ...o }).id; return [s, s.vehicles[0]]; };
+const fill = (s, day, odometerKm, quantity, price = 1.7, o = {}) => M.make(s, "fuelEntries", { vehicleId: s.settings.vehicleId, timestampMillis: M.noon(d(day)), odometerKm, quantity, pricePerUnitEur: price, totalCostEur: M.r2(quantity * price), ...o });
+
+test("Daten sind vollständig", () => {
+  for (const [k, v] of Object.entries(DRIVETRAINS)) { assert.ok(ICONS[v[3]] || v[3] === "car", k); assert.ok(GRADES.includes(v[6]), k); assert.ok(GRADES_FOR[k].every((i) => GRADES[i]), k); }
+  for (const l of Object.values(CHECKLISTS)) assert.ok(l.length > 3); assert.equal(CATEGORIES.HU_TUV[2], 24);
 });
-
-const entry = (id, odo, qty, price, opts = {}) => ({
-  id,
-  vehicleId: 1,
-  dateIso: opts.dateIso ?? "2026-06-01",
-  odometerKm: odo,
-  quantity: qty,
-  pricePerUnitEur: price,
-  totalCostEur: qty * price,
-  isFullTank: opts.full ?? true,
-  isMissedPrevious: opts.missed ?? false,
-  fuelGrade: opts.fuelGrade ?? "Super E10",
-  station: opts.station ?? "Aral",
-  tireSet: opts.tire ?? "SUMMER",
-  drivingStyle: opts.style ?? "NORMAL",
-  note: opts.note ?? "",
-  createdAt: id,
+test("Datum", () => {
+  eq([M.fromIso("2026-02-30"), M.fromIso(""), M.iso(d("2026-12-31"))], [null, null, "2026-12-31"]); assert.equal(M.iso(M.addMonths(d("2026-01-31"), 1)), "2026-02-28"); assert.equal(M.iso(M.addMonths(d("2026-11-15"), 14)), "2028-01-15"); assert.equal(M.dayOf(M.noon(NOW)), NOW);
+  eq([-3, -1, 0, 1, 20, 120].map(M.dayText), ["seit 3 Tagen überfällig", "seit gestern überfällig", "heute", "morgen", "in 20 Tagen", "in 4 Monaten"]);
 });
-
-describe("TankPilotEnginesTest (20 Android unit tests ported 1:1)", () => {
-  it("01. fullToFullConsumption_basicCalculation", () => {
-    const segs = computeSegments([
-      entry(1, 10000, 40, 1.80, { dateIso: "2026-05-01" }),
-      entry(2, 10500, 30, 1.85, { dateIso: "2026-05-15" }),
-    ]);
-    assert.equal(segs[0].consumptionPer100, null);
-    assert.equal(segs[1].distanceKm, 500);
-    assert.ok(Math.abs(segs[1].consumptionPer100 - 6.0) < 0.01);
-    assert.ok(Math.abs(segs[1].costPer100Km - 11.10) < 0.05);
-  });
-
-  it("02. partialRefuel_aggregatedIntoNextFullTank", () => {
-    const segs = computeSegments([
-      entry(1, 10000, 40, 1.80, { full: true }),
-      entry(2, 10300, 15, 1.90, { full: false }),
-      entry(3, 10600, 21, 1.80, { full: true }),
-    ]);
-    assert.equal(segs[1].consumptionPer100, null);
-    assert.equal(segs[2].distanceKm, 600);
-    assert.ok(Math.abs(segs[2].consumptionPer100 - 6.0) < 0.01);
-    assert.equal(segs[2].aggregatedEntries, 2);
-  });
-
-  it("03. missedPrevious_resetsSegmentCalculation", () => {
-    const segs = computeSegments([
-      entry(1, 10000, 40, 1.80, { full: true }),
-      entry(2, 11200, 45, 1.80, { full: true, missed: true }),
-      entry(3, 11700, 30, 1.80, { full: true }),
-    ]);
-    assert.equal(segs[1].consumptionPer100, null);
-    assert.equal(segs[2].distanceKm, 500);
-    assert.ok(Math.abs(segs[2].consumptionPer100 - 6.0) < 0.01);
-  });
-
-  it("04. vehicleStats_weightedAverageAndCo2", () => {
-    const v = testVehicle({ drivetrain: "PETROL", tankCapacity: 50, targetConsumption: 6.0 });
-    const entries = [
-      entry(1, 10000, 40, 1.80, { dateIso: "2026-05-01" }),
-      entry(2, 10500, 30, 1.80, { dateIso: "2026-05-15" }),
-      entry(3, 11500, 70, 1.80, { dateIso: "2026-06-01" }),
-    ];
-    const stats = computeVehicleStats(v, entries, []);
-    assert.equal(stats.totalDistanceKm, 1500);
-    assert.ok(Math.abs(stats.avgConsumption - 6.666) < 0.05);
-    assert.ok(Math.abs(stats.bestConsumption - 6.0) < 0.01);
-    assert.ok(Math.abs(stats.worstConsumption - 7.0) < 0.01);
-    assert.ok(stats.totalCo2Kg > 300);
-    assert.ok(stats.estimatedRangeKm > 700);
-  });
-
-  it("05. vehicleStats_evDrivetrainUsesKwhAndLowerCo2", () => {
-    const v = testVehicle({ drivetrain: "EV", tankCapacity: 60, targetConsumption: 15.0 });
-    const entries = [
-      entry(1, 5000, 40, 0.35),
-      entry(2, 5300, 45, 0.35),
-    ];
-    const stats = computeVehicleStats(v, entries, []);
-    assert.ok(Math.abs(stats.avgConsumption - 15.0) < 0.01);
-    assert.equal(stats.estimatedRangeKm, 400);
-    assert.ok(stats.co2GramsPerKm < 70);
-  });
-
-  it("06. vehicleStats_emptyEntriesAreSafe", () => {
-    const stats = computeVehicleStats(testVehicle(), [], []);
-    assert.equal(stats.entryCount, 0);
-    assert.equal(stats.avgConsumption, null);
-    assert.equal(stats.totalCostEur, 0);
-  });
-
-  it("07. maintenanceRadar_detectsOverdueHu", () => {
-    const alerts = evaluateRadar(testVehicle({ huDueDateIso: "2026-01-01" }), [], 12000, "2026-03-01");
-    assert.ok(alerts.some((a) => a.id === "hu" && a.severity === ALERT_SEVERITY.OVERDUE));
-  });
-
-  it("08. maintenanceRadar_detectsDueSoonByKm", () => {
-    const maint = [{ id: 1, vehicleId: 1, dateIso: "2026-01-10", category: "OIL_CHANGE", title: "Ölwechsel", costEur: 140, odometerKm: 10000, nextDueDateIso: null, nextDueOdometerKm: 25000 }];
-    const alerts = evaluateRadar(testVehicle(), maint, 24000, "2026-06-01");
-    assert.ok(alerts.some((a) => a.severity === ALERT_SEVERITY.DUE_SOON && a.kmRemaining === 1000));
-  });
-
-  it("09. maintenanceRadar_detectsWinterTireSeasonAlert", () => {
-    const alerts = evaluateRadar(testVehicle({ currentTireSet: "SUMMER" }), [], 12000, "2026-11-15");
-    assert.ok(alerts.some((a) => a.id === "tire_season" && a.severity === ALERT_SEVERITY.DUE_SOON));
-  });
-
-  it("10. simulator_tripCostAndSplit", () => {
-    const res = simulateTrip({ distanceKm: 400, consumptionPer100: 6.5, pricePerUnit: 1.80, drivetrain: "PETROL", passengers: 2, tollsEur: 12 });
-    assert.ok(Math.abs(res.energyNeeded - 26.0) < 0.01);
-    assert.ok(Math.abs(res.fuelCostEur - 46.80) < 0.05);
-    assert.ok(Math.abs(res.totalCostEur - 58.80) < 0.05);
-    assert.ok(Math.abs(res.costPerPersonEur - 29.40) < 0.05);
-  });
-
-  it("11. simulator_evVsIceComparison", () => {
-    const cmp = compareEvVsIce({ annualKm: 15000, iceConsumptionL100: 6.5, fuelPriceEur: 1.80, evConsumptionKwh100: 16.0, electricityPriceEur: 0.35 });
-    assert.ok(cmp.annualSavingsEur > 800);
-    assert.ok(cmp.co2SavingsKgPerYear > 1000);
-  });
-
-  it("12. simulator_ecoSavings", () => {
-    const eco = simulateEcoSavings({ annualKm: 12000, currentConsumption: 7.0, targetReductionPercent: 10, pricePerUnit: 1.80 });
-    assert.ok(Math.abs(eco.improvedConsumption - 6.3) < 0.01);
-    assert.ok(Math.abs(eco.savedUnitsPerYear - 84.0) < 0.1);
-    assert.ok(Math.abs(eco.savedEurPerYear - 151.2) < 0.5);
-  });
-
-  it("13. simulator_commutePendlerpauschale", () => {
-    const c = simulateCommute({ oneWayKm: 30, workDaysPerYear: 220, consumptionPer100: 6.0, pricePerUnit: 1.80 });
-    assert.equal(c.annualCommuteKm, 13200);
-    assert.ok(Math.abs(c.pendlerPauschaleEur - 2156.0) < 0.1);
-  });
-
-  it("14. ocrParser_germanFuelReceipt", () => {
-    const text = "ARAL Tankstelle Musterstadt\nDatum: 14.07.2026 17:42\nSuper E10\n42,35 L x 1,789 EUR/L\nSumme: 75,76 EUR\nEC-KARTE";
-    const parsed = parseReceiptText(text);
-    assert.equal(parsed.station, "ARAL");
-    assert.equal(parsed.fuelGrade, "Super E10");
-    assert.equal(parsed.dateIso, "2026-07-14");
-    assert.ok(Math.abs(parsed.quantity - 42.35) < 0.01);
-    assert.ok(Math.abs(parsed.pricePerUnitEur - 1.789) < 0.001);
-    assert.ok(Math.abs(parsed.totalCostEur - 75.76) < 0.01);
-  });
-
-  it("15. ocrParser_evChargingReceipt", () => {
-    const text = "EnBW mobility+ Schnellladen\n2026-08-03\n38,40 kWh\n0,59 €/kWh\nGesamtbetrag 22,66 €";
-    const parsed = parseReceiptText(text);
-    assert.equal(parsed.station, "ENBW");
-    assert.equal(parsed.fuelGrade, "Ladestrom");
-    assert.equal(parsed.dateIso, "2026-08-03");
-    assert.ok(Math.abs(parsed.quantity - 38.40) < 0.01);
-    assert.ok(Math.abs(parsed.totalCostEur - 22.66) < 0.01);
-  });
-
-  it("16. ocrParser_derivesMissingPrice", () => {
-    const parsed = parseReceiptText("SHELL\n40,00 L\nSumme 72,00 EUR");
-    assert.ok(Math.abs(parsed.pricePerUnitEur - 1.80) < 0.01);
-  });
-
-  it("17. cryptoBackup_encryptAndDecryptRoundtrip", async () => {
-    const payload = { vehicles: [testVehicle()], fuelEntries: [entry(1, 10000, 40, 1.80)], maintenance: [], trips: [], checklistItems: [] };
-    const encrypted = await encryptBackup(payload, "SehrSicher2026!");
-    assert.equal(isEncryptedBackup(encrypted), true);
-    assert.equal(encrypted.includes("Golf 8"), false);
-    const decrypted = await decryptBackup(encrypted, "SehrSicher2026!");
-    assert.equal(decrypted.vehicles.length, 1);
-    assert.equal(decrypted.vehicles[0].name, "Golf 8");
-    assert.equal(decrypted.fuelEntries.length, 1);
-  });
-
-  it("18. cryptoBackup_wrongPasswordFails", async () => {
-    const payload = { vehicles: [testVehicle()], fuelEntries: [], maintenance: [], trips: [], checklistItems: [] };
-    const encrypted = await encryptBackup(payload, "CorrectPass123");
-    await assert.rejects(() => decryptBackup(encrypted, "WrongPass123"));
-  });
-
-  it("19. cryptoBackup_plainJsonRoundtrip", () => {
-    const payload = { vehicles: [testVehicle()], fuelEntries: [entry(1, 10000, 40, 1.80)], maintenance: [], trips: [], checklistItems: [] };
-    const json = exportPlainJson(payload);
-    const parsed = importPlainJson(json);
-    assert.equal(parsed.vehicles[0].name, "Golf 8");
-    assert.equal(parsed.fuelEntries[0].odometerKm, 10000);
-  });
-
-  it("20. exportEngine_csvAndSummaryContainExpectedValues", () => {
-    const v = testVehicle();
-    const entries = [entry(1, 10000, 40, 1.80), entry(2, 10500, 30, 1.80, { note: "Urlaub; Autobahn" })];
-    const csv = buildFuelCsv(v, entries);
-    assert.ok(csv.includes("Datum;Kilometerstand;"));
-    assert.ok(csv.includes('"Urlaub; Autobahn"'));
-    assert.ok(csv.includes("6,00"));
-    const stats = computeVehicleStats(v, entries, []);
-    const txt = buildPlainTextSummary(v, stats);
-    assert.ok(txt.includes("TankPilot Fahrzeugbericht"));
-    assert.ok(txt.includes("Golf 8"));
-    assert.ok(txt.includes("100 % offline"));
-  });
+test("Verbrauch von voll zu voll mit Teiltankung", () => {
+  const [s, v] = state(); fill(s, "2026-08-01", 10000, 40); fill(s, "2026-08-10", 10300, 15, 1.7, { isFullTank: false }); fill(s, "2026-08-20", 10600, 21); fill(s, "2026-09-05", 11100, 30);
+  const u = M.usage(s, v); eq(u.seg.map((x) => [x.km, M.r2(x.use)]), [[600, 6], [500, 6]]); near(u.avg, 6); near(u.cost100, 10.2);
 });
+test("Vergessene Tankung und erste Teiltankung verfälschen nichts", () => {
+  const [s, v] = state(); fill(s, "2026-08-01", 9000, 20, 1.7, { isFullTank: false }); fill(s, "2026-08-02", 10000, 40); fill(s, "2026-08-20", 11500, 30, 1.7, { isMissedPrevious: true }); fill(s, "2026-09-01", 12000, 35); eq(M.usage(s, v).seg.map((x) => M.r2(x.use)), [7]);
+});
+test("Hybrid: Strom zählt nicht als Liter", () => {
+  const [s, v] = state({ drivetrain: "HYBRID" }); fill(s, "2026-08-01", 1000, 30); fill(s, "2026-08-05", 1200, 9, 0.35, { fuelOrChargeType: GRADES[7] }); fill(s, "2026-08-20", 1500, 20); eq(M.usage(s, v).seg.map((x) => M.r2(x.use)), [4]); assert.equal(M.unitFor(v, s.fuelEntries[1]), "kWh"); near(M.costs(s, v, NOW).fuel, 30 * 1.7 + 9 * 0.35 + 34);
+});
+test("Serie unter dem Ziel", () => { const [s, v] = state({ targetConsumption: 6.5 }); fill(s, "2026-07-01", 1000, 40); fill(s, "2026-07-10", 1500, 40); fill(s, "2026-07-20", 2000, 30); fill(s, "2026-07-30", 2500, 32); assert.equal(M.usage(s, v).streak, 2); });
+test("Tankuhr schätzt aus Tempo und Verbrauch", () => {
+  const [s, v] = state({ tankOrBatteryCapacity: 50 }); assert.equal(M.tank(s, v, NOW), null); fill(s, "2026-08-15", 10000, 50); fill(s, "2026-09-24", 11000, 60); fill(s, "2026-10-04", 11500, 30); v.currentOdometerKm = 11500;
+  near(M.pace(s, v), 30); const t = M.tank(s, v, NOW); near(t.left, 50 - 18); near(t.range, 533.3, 0.1); assert.equal(M.tank(s, v, NOW + 100).left, 0); assert.ok(t.next > NOW); v.currentOdometerKm = 11900; near(M.tank(s, v, NOW).left, 26);
+});
+test("Tankuhr nach Teiltankung", () => { const [s, v] = state({ yearlyKmEstimate: 0, targetConsumption: 10 }); fill(s, "2026-10-01", 1000, 50); fill(s, "2026-10-14", 1300, 10, 1.7, { isFullTank: false }); near(M.tank(s, v, NOW).left, 50 - 30 + 10); });
+test("Gefahrene Kilometer zwischen zwei Tagen", () => { const l = [[0, 1000], [10, 1100], [30, 1700]]; eq([M.driven(l, 5, 20), M.driven(l, -5, 40), M.driven([[1, 5]], 0, 9)], [350, 700, 0]); });
+test("Preis gegen eigenen Schnitt", () => { const [s, v] = state(); fill(s, "2026-08-01", 1, 9, 1.7); fill(s, "2026-08-11", 2, 9, 1.8); fill(s, "2026-08-21", 3, 9, 1.7); near(M.price(s, v).diff, -0.05); });
+test("Termine nach Datum und Kilometern", () => {
+  const [s, v] = state({ currentOdometerKm: 50000, huDueEpochDay: NOW - 2, tireSet: "SUMMER" }); M.make(s, "maintenanceEntries", { vehicleId: 1, title: "Öl", category: "OIL_CHANGE", costEur: 100, dateEpochDay: NOW - 300, nextDueEpochDay: NOW + 200, nextDueOdometerKm: 50800 }); M.make(s, "maintenanceEntries", { vehicleId: 1, title: "Alt", isCompleted: true, nextDueEpochDay: NOW - 50 });
+  eq(M.dues(s, v, NOW).map((x) => [x.title, x.status]), [["Hauptuntersuchung", "past"], ["Öl", "due"], ["Winterreifen aufziehen", "due"]]); assert.match(M.dues(s, v, NOW)[1].text, /in 7 Monaten oder in 800 km/);
+});
+test("Erledigen legt den nächsten Termin an", () => {
+  const [s, v] = state({ currentOdometerKm: 50000, huDueEpochDay: NOW }); const p = M.make(s, "maintenanceEntries", { vehicleId: 1, title: "Batterie", dateEpochDay: NOW, nextDueEpochDay: NOW + 5 }); assert.equal(M.done(s, v).length, 0);
+  M.finish(s, v, p.id, { day: NOW, cost: 20, odo: 50100, nextDay: null, nextKm: null }); assert.equal(s.maintenanceEntries.length, 1); assert.equal(M.done(s, v).length, 1); assert.equal(v.currentOdometerKm, 50100);
+  const o = M.make(s, "maintenanceEntries", { vehicleId: 1, title: "Öl", costEur: 90, dateEpochDay: NOW - 365, nextDueEpochDay: NOW }); M.finish(s, v, o.id, { day: NOW, cost: 99, odo: 50100, nextDay: NOW + 365, nextKm: 65100 }); assert.ok(o.isCompleted); assert.equal(s.maintenanceEntries.at(-1).nextDueOdometerKm, 65100);
+  M.finish(s, v, 0, { day: NOW, cost: 150, odo: 50100, nextDay: M.addMonths(NOW, 24) }); assert.equal(M.iso(v.huDueEpochDay), "2028-10-14"); assert.equal(s.maintenanceEntries.at(-1).category, "HU_TUV");
+});
+test("Kosten der letzten zwölf Monate", () => {
+  const [s, v] = state({ annualInsuranceEur: 600, annualTaxEur: 120, currentOdometerKm: 12000 }); fill(s, "2026-09-01", 10000, 50, 2); fill(s, "2026-10-01", 11000, 50, 2); M.make(s, "maintenanceEntries", { vehicleId: 1, title: "x", category: "REPAIR", costEur: 80, dateEpochDay: d("2026-10-02") });
+  const c = M.costs(s, v, NOW); eq([c.fuel, c.work, c.fixed, c.all, c.way], [200, 80, 120, 400, 2000]); near(c.perKm, 0.2); eq(c.byCat, [["REPAIR", 80]]); near(c.co2, 237); assert.equal(c.months.length, 12);
+});
+test("Rechner", () => { near(M.tripCost({ km: 500, use: 6, price: 1.7, people: 2, extra: 10 }).each, 30.5); near(M.commute({ oneWay: 25.8, days: 200, use: 6, price: 1.7 }).allowance, 1900); near(M.versus({ km: 10000, use: 7, price: 1.8, evUse: 17, evPrice: 0.35 }).save, 665); near(M.saving({ km: 10000, use: 7, price: 1.8, percent: 10 }).eur, 126); });
+test("Beleg lesen", () => {
+  const r = M.readReceipt("ARAL Station Weber\nSUPER E10\n42,35 l x 1,789 EUR/l\nSumme 75,76 EUR\nMwSt 19% 12,10 EUR\n12.10.2026 17:42\nkm-Stand 54.321", NOW); eq([r.station, r.type, r.quantity, r.price, r.total, r.day, r.odometer], ["Aral", GRADES[0], 42.35, 1.789, 75.76, d("2026-10-12"), 54321]);
+  const e = M.readReceipt("IONITY GmbH\nHPC Ladevorgang\n31,200 kWh\nBetrag: 21,53 €", NOW); eq([e.station, e.type, e.quantity, e.price, e.total, e.day], ["Ionity", GRADES[9], 31.2, 0.69, 21.53, null]);
+  assert.equal(M.readReceipt("TotalEnergies\nDiesel 40,00 l\n1,599 €/l", NOW).total, 63.96); assert.equal(M.readReceipt("Starkes Wochenende", NOW).station, ""); assert.equal(M.readReceipt("Datum 01.01.2030", NOW).day, null); assert.equal(M.readReceipt("Ultimate Diesel 1,899 EUR/L", NOW).type, GRADES[4]); assert.equal(M.readReceipt("", NOW).quantity, null);
+});
+test("Auffällige Eingaben", () => { const [s, v] = state(); fill(s, "2026-08-01", 10000, 40); fill(s, "2026-09-01", 11000, 40); const t = (day, o, q) => M.oddFill(s, v, { id: 0, timestampMillis: M.noon(d(day)), odometerKm: o, quantity: q, fuelOrChargeType: "Super E10" }); assert.match(t("2026-10-01", 9000, 30), /schon 11\.000/); assert.match(t("2026-08-15", 12000, 30), /erst 11\.000/); assert.match(t("2026-10-01", 12000, 80), /mehr, als/); assert.equal(t("2026-10-01", 12000, 45), ""); });
+test("Vergleich nach Fahrweise", () => { const s = exampleState(defaultSettings()), u = M.usage(s, s.vehicles[0]), c = M.compare(u.seg, "drivingStyle"); assert.ok(c.length > 1 && c[0].use < c.at(-1).use); eq(M.compare(u.seg.slice(0, 1), "drivingStyle"), []); });
+test("Fahrtenbuch", () => { const s = exampleState(defaultSettings()), v = s.vehicles[0], y = M.yearOf(M.today()), t = M.tripYear(s, v, y), u = M.tripYear(s, v, y - 1); near(t.by.BUSINESS + u.by.BUSINESS, 566); near(t.allowance + u.allowance, 169.8, 0.02); });
+test("Beispiel ist stimmig", () => { const s = exampleState(defaultSettings()), v = s.vehicles[0], T = M.today(), u = M.usage(s, v); assert.ok(u.streak >= 3); assert.ok(u.avg > 5.8 && u.avg < 6.8); const t = M.tank(s, v, T); assert.ok(t.part > 0.4 && t.part < 0.95, String(t.part)); for (const e of s.fuelEntries) assert.equal(M.oddFill(s, s.vehicles.find((x) => x.id === e.vehicleId), e), ""); assert.ok(M.dues(s, v, T).length >= 4); });
+test("CSV", () => { const s = exampleState(defaultSettings()), v = s.vehicles[0]; s.fuelEntries[0].notes = '=1+1;"x"'; const c = M.fuelCsv(s, v); assert.match(c, /"'=1\+1;""x"""/); assert.equal(c.trim().split("\r\n").length, 24); assert.match(M.workCsv(s, v), /Autohaus Weber/); assert.match(M.tripCsv(s, v), /Düsseldorf/); assert.match(M.report(s, v, M.today()), /Nächste Termine/); });
+test("Sicherung hin und zurück", async () => { const s = exampleState(defaultSettings()), p = M.payload(s), b = M.readPayload(await M.decrypt(await M.encrypt(p, "geheim1"), "geheim1")); for (const k of M.LISTS) eq(b[k], s[k]); await assert.rejects(M.decrypt(await M.encrypt(p, "geheim1"), "falsch1")); assert.throws(() => M.readPayload({ vehicles: [{ id: 1 }] })); assert.throws(() => M.readPayload({ app: "GartenPilot", vehicles: [{ id: 1, tankOrBatteryCapacity: 1 }] })); });
+test("Unbrauchbare Felder bekommen Vorgaben", () => { const p = M.readPayload({ app: "TankPilot", vehicles: [{ id: 3, name: "A", tankOrBatteryCapacity: "x", drivetrain: "toString" }], fuelEntries: [{ id: 1, vehicleId: 9 }, { id: 2, vehicleId: 3, quantity: 5 }] }); eq([p.vehicles[0].tankOrBatteryCapacity, p.vehicles[0].drivetrain, p.fuelEntries.length, p.checklistItems], [50, "PETROL", 1, []]); });
+test("Sicherung der ersten Fassung", () => {
+  const p = M.readPayload({ version: 1, vehicles: [{ id: "abc", name: "Golf", brand: "VW", model: "Golf 8", drivetrain: "PETROL", tankCapacity: 50, targetConsumption: 6, currentOdometerKm: 500, huDueDateIso: "2027-03-01", currentTireSet: "WINTER", defaultFuelGrade: "Super E10" }], fuelEntries: [{ id: "f", vehicleId: "abc", dateIso: "2026-05-01", odometerKm: 400, quantity: 30, pricePerUnitEur: 1.7, totalCostEur: 51, isFullTank: true, fuelGrade: "Super E10", station: "JET", note: "n" }], maintenance: [{ id: "a", vehicleId: "abc", dateIso: "2025-01-01", category: "TAX", title: "Steuer", costEur: 90, nextDueDateIso: "2026-01-01" }, { id: "b", vehicleId: "abc", dateIso: "2026-01-01", category: "TAX", title: "Steuer", costEur: 95, nextDueDateIso: "2027-01-01" }], trips: [{ id: "t", vehicleId: "abc", dateIso: "2026-05-02", distanceKm: 20, purpose: "BUSINESS", startPlace: "A", endPlace: "B" }], checklistItems: [{ id: "c", vehicleId: "abc", groupTitle: "Winter", text: "x", done: true }] });
+  eq([p.vehicles[0].brandModel, M.iso(p.vehicles[0].huDueEpochDay), p.fuelEntries[0].stationName, M.iso(M.dayOf(p.fuelEntries[0].timestampMillis)), p.maintenanceEntries.map((m) => m.isCompleted), p.maintenanceEntries[0].category, p.tripEntries[0].destination, p.checklistItems[0].isDone], ["VW Golf 8", "2027-03-01", "JET", "2026-05-01", [true, false], "INSURANCE_TAX", "B", true]);
+});
+test("PIN", () => { assert.ok(M.verifyPin("1234", M.hashPin("1234"))); assert.equal(M.verifyPin("", M.hashPin("")), false); });
